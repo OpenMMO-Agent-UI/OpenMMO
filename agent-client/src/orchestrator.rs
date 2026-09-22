@@ -146,6 +146,11 @@ pub struct NpcConfig {
     pub serve_tables: Option<bool>,
     /// Path to tables file (curated order-taking spots per chair).
     pub tables_file: Option<String>,
+
+    /// Rule-based worker settings (`[npcs.worker]`). A `kind` other than
+    /// `none` replaces the LLM driver with a deterministic engine.
+    #[serde(default)]
+    pub worker: driver::WorkerConfig,
 }
 
 impl NpcConfig {
@@ -425,6 +430,9 @@ async fn run_npc_session(
     };
 
     let llm_enabled = npc.llm != LlmType::None;
+    // A worker drives the character itself, so Session::start still runs
+    // even with no LLM configured.
+    let worker_enabled = npc.worker.kind != driver::WorkerKind::None;
     let mut session = Session::start(lobby, buffered, &shared.world, label, watch.clone(), |s| {
         s.always_sprint = npc.always_sprint();
         s.plays_music = npc.plays_music();
@@ -437,11 +445,25 @@ async fn run_npc_session(
     })
     .await;
 
-    if let Some(task) = spawn_llm_task(npc, &session.state, shared, server_url, watch.clone()) {
+    if worker_enabled {
+        let cfg = npc.worker.clone();
+        let state = Arc::clone(&session.state);
+        let label = label.to_string();
+        let api_base_url = ws::api_base_url(server_url);
+        let watch = watch.clone();
+        let instance_prompt = npc.instance_prompt.clone();
+        session.attach(tokio::spawn(async move {
+            driver::worker_driver(state, cfg, label, api_base_url, watch, instance_prompt).await;
+        }));
+    } else if let Some(task) =
+        spawn_llm_task(npc, &session.state, shared, server_url, watch.clone())
+    {
         session.attach(task);
     }
 
-    if llm_enabled {
+    if worker_enabled {
+        info!("[{}] Running the {:?} worker", label, npc.worker.kind);
+    } else if llm_enabled {
         info!("[{}] Running in LLM-driven mode", label);
     } else {
         info!("[{}] Running in direct mode", label);
@@ -593,7 +615,10 @@ async fn prepare_lobby(
     }
 
     let llm_enabled = npc.llm != LlmType::None;
-    let entering = llm_enabled
+    // A worker drives the character itself, so it needs the game entered
+    // even with no LLM configured.
+    let worker_enabled = npc.worker.kind != driver::WorkerKind::None;
+    let entering = (llm_enabled || worker_enabled)
         .then(|| characters.first())
         .flatten()
         .map(|c| (c.id, c.name.clone()));

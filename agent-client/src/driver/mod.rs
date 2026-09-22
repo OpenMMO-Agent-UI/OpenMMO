@@ -35,7 +35,8 @@ mod player_trade_tests;
 mod posting;
 mod prompt;
 mod unload_catch;
-mod walk;
+pub(crate) mod walk;
+mod worker;
 
 pub(crate) use unload_catch::BUYER as CATCH_BUYER;
 
@@ -43,6 +44,7 @@ pub use combat::tick_combat;
 pub use prompt::format_event;
 pub(crate) use prompt::player_within_event_range;
 pub use walk::{walk, walk_stopping_on_attack, LostReason, WalkTo, Walked};
+pub use worker::{worker_driver, WorkerConfig, WorkerKind};
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -765,7 +767,7 @@ pub async fn llm_driver(
     // The session keeps furniture around us fetched; a schedule's route reaches further.
     if !schedule.is_empty() {
         let world_cache = Arc::clone(&state.lock().await.world_cache);
-        let route = coverage_positions(&schedule);
+        let route = coverage_positions(&schedule, None);
         crate::session::fetch_furniture_around(&world_cache, &route, &api_base_url, &label).await;
     }
 
