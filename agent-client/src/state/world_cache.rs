@@ -673,7 +673,13 @@ impl WorldCache {
                     match message {
                         ServerMessage::HouseUpdated { house }
                         | ServerMessage::HouseSpawned { house } => self.add_house(house.clone()),
-                        ServerMessage::DoorState { door, is_open } => self.set_door(door, *is_open),
+                        // `None` is the door leaving the interest set, not
+                        // the door shutting: see the comment on the
+                        // `ServerMessage::DoorState` arm in `events.rs`.
+                        ServerMessage::DoorState {
+                            door,
+                            is_open: Some(is_open),
+                        } => self.set_door(door, Some(*is_open)),
                         _ => {}
                     }
                 }

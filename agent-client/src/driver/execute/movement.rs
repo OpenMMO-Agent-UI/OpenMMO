@@ -530,6 +530,15 @@ async fn execute_move_and_report(
             warn!("Died on the way to {dest}");
             false
         }
+        MoveResult::Interrupted => {
+            info!("Walk to {arrived_dest} gave way to a fight");
+            let mut s = state.lock().await;
+            s.push_agent_event(format!(
+                "[MoveInterrupted] You stopped short of {dest} — something worth \
+                 fighting is here."
+            ));
+            false
+        }
         MoveResult::Error => {
             error!("Move error to {arrived_dest}");
             let mut s = state.lock().await;
@@ -754,6 +763,10 @@ pub(in crate::driver) async fn move_to_dungeon_floor(
                     return false;
                 }
                 MoveResult::Died => return false,
+                // Only a worker arms the walk interrupt and a worker does not walk
+                // into dungeons, so this does not happen today; stopping short is
+                // the honest degrade if one ever does.
+                MoveResult::Interrupted => return false,
                 MoveResult::Arrived | MoveResult::Error => {}
             }
         }
@@ -854,6 +867,19 @@ pub(in crate::driver) async fn move_to_dungeon_floor(
             false
         }
         MoveResult::Died => false,
+        MoveResult::Interrupted => {
+            info!(
+                "Descent to {} floor {depth} gave way to a fight",
+                dungeon.name
+            );
+            let mut s = state.lock().await;
+            s.push_agent_event(format!(
+                "[MoveInterrupted] You stopped short of floor {depth} of {} — something \
+                 worth fighting is here.",
+                dungeon.name
+            ));
+            false
+        }
         MoveResult::Error => {
             error!("Descent to {} floor {depth} errored", dungeon.name);
             let mut s = state.lock().await;
