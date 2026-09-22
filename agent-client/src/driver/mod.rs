@@ -34,7 +34,8 @@ mod outcome;
 mod player_trade_tests;
 mod prompt;
 mod unload_catch;
-mod walk;
+pub(crate) mod walk;
+mod worker;
 
 pub(crate) use unload_catch::BUYER as CATCH_BUYER;
 
@@ -42,6 +43,7 @@ pub use combat::tick_combat;
 pub use prompt::format_event;
 pub(crate) use prompt::player_within_event_range;
 pub use walk::{walk, WalkTo, Walked};
+pub use worker::{worker_driver, WorkerConfig, WorkerKind};
 
 use std::collections::HashSet;
 use std::sync::Arc;
