@@ -4,18 +4,21 @@
 #[path = "schedule_movement_tests.rs"]
 mod schedule_tests;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use onlinerpg_shared::messages::{
     MoveStatus, PatrolMuster, WATCH_CALL_BACK_WAIT_SECS, WATCH_ROLL_CALL_M,
 };
 use onlinerpg_shared::ClientMessage;
+use onlinerpg_terrain::coords::{tile_to_region, world_to_tile};
 use rand::Rng;
 use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
 
 use super::walk;
 use crate::state::{SharedState, WatchCall};
+use crate::terrain_http::http_client;
 use onlinerpg_shared::schedule::{ScheduleCondition, ScheduleEntry};
 
 use onlinerpg_shared::schedule::resolve_active_schedule;
@@ -25,6 +28,10 @@ pub(super) enum MoveResult {
     Blocked(walk::LostReason),
     Died,
     Error,
+    /// Given up part-way because something worth fighting turned up. Only a
+    /// worker asks for this (`SharedState::abandon_leg_for`); the caller is
+    /// expected to re-decide rather than treat it as a failure.
+    Interrupted,
 }
 
 pub(super) async fn resolve_due_schedule(
@@ -547,6 +554,7 @@ pub(super) async fn run_patrol_lap(state: Arc<Mutex<SharedState>>, entry: Schedu
                         break;
                     }
                     MoveResult::Died => break 'lap,
+                    MoveResult::Interrupted => {}
                     MoveResult::Blocked(_) | MoveResult::Error if attempt == 0 => {}
                     MoveResult::Blocked(_) | MoveResult::Error if attempt == 1 => {
                         let recall = {
@@ -667,6 +675,9 @@ pub(super) async fn execute_schedule_move(state: &Arc<Mutex<SharedState>>, entry
                 warn!("Patrol waypoint {i} blocked — skipping ({wx:.1}, {wz:.1})");
             }
             MoveResult::Died => return,
+            MoveResult::Interrupted => {
+                warn!("Patrol waypoint {i} interrupted — skipping ({wx:.1}, {wz:.1})");
+            }
             MoveResult::Error => {
                 error!("Patrol waypoint {i} error");
             }
@@ -694,6 +705,7 @@ pub(super) async fn execute_schedule_move(state: &Arc<Mutex<SharedState>>, entry
             return;
         }
         MoveResult::Died => return,
+        MoveResult::Interrupted => return,
         MoveResult::Error => {
             error!("Schedule move error");
             return;
@@ -833,6 +845,7 @@ async fn execute_walk(
         walk::Walked::Arrived => MoveResult::Arrived,
         walk::Walked::Error => MoveResult::Error,
         walk::Walked::Lost(walk::LostReason::PlayerDied) => MoveResult::Died,
+        walk::Walked::Lost(walk::LostReason::PreyInReach) => MoveResult::Interrupted,
         walk::Walked::Lost(reason) => {
             let s = state.lock().await;
             let player = s.self_player.as_ref();
@@ -853,13 +866,94 @@ async fn execute_walk(
     }
 }
 
-pub(super) fn coverage_positions(schedule: &[ScheduleEntry]) -> Vec<(f32, f32)> {
+pub(super) fn coverage_positions(
+    schedule: &[ScheduleEntry],
+    position: Option<onlinerpg_shared::Position>,
+) -> Vec<(f32, f32)> {
+    if schedule.is_empty() {
+        return position.map(|p| (p.x, p.z)).into_iter().collect();
+    }
     schedule
         .iter()
         .flat_map(|e| {
             std::iter::once((e.pos[0], e.pos[2])).chain(e.waypoints.iter().map(|wp| (wp[0], wp[2])))
         })
         .collect()
+}
+
+fn insert_region(regions: &mut HashSet<(i32, i32)>, x: f32, z: f32) {
+    regions.insert((
+        tile_to_region(world_to_tile(x)),
+        tile_to_region(world_to_tile(z)),
+    ));
+}
+
+/// Region zone data, as served by `/api/terrain/zones/{rx}/{rz}` — the same
+/// endpoint the browser client's map editor reads.
+#[derive(serde::Deserialize)]
+struct RegionZones {
+    #[serde(default, rename = "noSpawnZones")]
+    no_spawn_zones: Vec<onlinerpg_shared::NoSpawnZone>,
+}
+
+/// Fetch the towns around `positions`.
+///
+/// Protocol v37 deleted `ServerMessage::NoSpawnZones` along with the whole
+/// client-driven spawn system, so this no longer arrives on the wire. The
+/// server still refuses to place an ambient monster inside a no-spawn zone
+/// (`ambient_spawn.rs`), and spawns are now granted per metre walked rather
+/// than by the clock — so a worker that does not know where towns are stands
+/// in one waiting for monsters that cannot come, which is a silent stall
+/// rather than an error. Same per-region shape as
+/// `crate::session::fetch_furniture_around`, against `zones` instead of
+/// `objects`.
+pub(super) async fn fetch_no_spawn_zones_around(
+    state: &Arc<Mutex<SharedState>>,
+    positions: &[(f32, f32)],
+    api_base_url: &str,
+    label: &str,
+) {
+    let mut regions = HashSet::new();
+    for (x, z) in positions {
+        insert_region(&mut regions, *x, *z);
+    }
+    {
+        let s = state.lock().await;
+        regions.retain(|region| !s.fetched_zone_regions.contains(region));
+    }
+    if regions.is_empty() {
+        return;
+    }
+
+    let client = http_client();
+    let fetches = regions.iter().map(|&(rx, rz)| {
+        let client = &client;
+        let url = format!("{api_base_url}/api/terrain/zones/{rx}/{rz}");
+        async move {
+            let resp = match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => resp.json::<RegionZones>().await.ok(),
+                _ => None,
+            };
+            (rx, rz, resp)
+        }
+    });
+    let results = futures_util::future::join_all(fetches).await;
+
+    let mut s = state.lock().await;
+    let mut learned = 0usize;
+    for (rx, rz, resp) in results {
+        // Only a success marks the region done: a region that genuinely has
+        // no towns answers with an empty list, so a miss here is a transient
+        // failure and must stay retryable. Blinding ourselves to a town on
+        // one dropped request would park the worker in it indefinitely.
+        let Some(resp) = resp else { continue };
+        s.fetched_zone_regions.insert((rx, rz));
+        learned += resp.no_spawn_zones.len();
+        s.no_spawn_zones.extend(resp.no_spawn_zones);
+    }
+    if learned > 0 {
+        debug!("[{label}] Learned {learned} no-spawn zone(s)");
+    }
 }
 
 #[cfg(test)]
@@ -1464,5 +1558,40 @@ mod tests {
             Some("bed")
         );
         assert!(s.refuses_play_command("/play_music"));
+    }
+
+    /// The live endpoint's shape, captured from `GET /api/terrain/zones/-2/4`
+    /// — the region the world spawn point sits in, whose two zones are the
+    /// town and one map-editor sliver.
+    ///
+    /// Pinned because every failure mode of this parse is an *empty list*,
+    /// not an error: rename a field upstream and `no_spawn_zones` silently
+    /// becomes "no towns anywhere", which parks the fighter where it stands
+    /// with nothing in any log to say why.
+    #[test]
+    fn region_zones_parses_the_terrain_api_shape() {
+        let body = r#"{"monsterSpawns":[{"monsterType":"scp939","maxTotal":10}],
+            "noSpawnZones":[
+              {"maxX":-1440.4592,"maxZ":4822.6214,"minX":-1554.4193,"minZ":4704.4310},
+              {"maxX":-1439.6045,"maxZ":4774.6276,"minX":-1447.0233,"minZ":4770.3604}
+            ]}"#;
+
+        let parsed: RegionZones = serde_json::from_str(body).expect("terrain zone payload");
+
+        assert_eq!(parsed.no_spawn_zones.len(), 2);
+        let town = &parsed.no_spawn_zones[0];
+        assert!(town.contains(-1500.0, 4750.0), "spawn point is inside town");
+        assert!(!town.contains(-1600.0, 4750.0), "west of town is outside");
+    }
+
+    /// A region with no towns answers 200 with the key absent. That must read
+    /// as "none here", not as a failed fetch — `#[serde(default)]` is what
+    /// keeps the region markable as done.
+    #[test]
+    fn a_region_without_towns_parses_as_empty() {
+        let parsed: RegionZones =
+            serde_json::from_str(r#"{"monsterSpawns":[]}"#).expect("empty region payload");
+
+        assert!(parsed.no_spawn_zones.is_empty());
     }
 }
