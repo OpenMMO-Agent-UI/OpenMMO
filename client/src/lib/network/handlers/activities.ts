@@ -4,6 +4,7 @@ import { showPropText } from '../../effects/prop-text-queue'
 import { get } from 'svelte/store'
 import { updatePlayer, reportSkillFailure } from '../../stores/gameStore'
 import { remotePlayerManager } from '../../managers/remotePlayerManager'
+import { isObserver } from '../../stores/observerStore'
 import { FishingAnimationName } from '../../types/animations'
 import {
   cancelPendingFishingSounds,
@@ -141,7 +142,11 @@ export const activitiesHandlers: HandlerMap = {
     if (data.object_type !== MUSIC_EMOTE_ANIM) {
       stopPlayerInstrument(data.player_id)
     }
-    if (isSelfPlayer(data.player_id)) {
+    // The local player animates its own interactions through the movement
+    // FSM, so upstream drops the echo — but a spectator has no FSM, and the
+    // watched character's pickup crouch, bench sit and forge swing arrive
+    // here or nowhere.
+    if (!isObserver && isSelfPlayer(data.player_id)) {
       ctx.events.interactionChanged.emit(data)
       if (!data.object_type) emoteStopRequest.set(true)
       if (data.object_type === 'chair') openSalonFromChair()

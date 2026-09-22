@@ -19,6 +19,8 @@ import {
   serverNotice,
 } from '../../stores/gameStore'
 import { remotePlayerManager } from '../../managers/remotePlayerManager'
+import { entityGroundY } from '../../managers/entity-ground'
+import { isObserver, setObservedPlayerId } from '../../stores/observerStore'
 import { monsterManager } from '../../managers/monsterManager'
 import { housingManager } from '../../managers/housingManager'
 import { objectManager } from '../../managers/objectManager'
@@ -214,7 +216,21 @@ export const sessionWorldHandlers: HandlerMap = {
         worldView.staticReady = false
         objectManager.resetWorld()
       }
+      // The watched character is drawn as a remote player; the reset that
+      // wipes them all must leave it standing where it was, or every move
+      // after it targets a body that is no longer there.
+      const watched = isObserver ? get(gameStore).currentPlayer : null
+      const drawnAt = watched
+        ? remotePlayerManager.players.get(watched.id)
+        : undefined
       clearWorldEntities()
+      if (watched) {
+        remotePlayerManager.initPlayer(
+          watched.id,
+          drawnAt?.position ?? watched.position,
+          drawnAt?.rotation ?? watched.rotation
+        )
+      }
     }
     for (const event of update.events) {
       if (
@@ -340,6 +356,25 @@ export const sessionWorldHandlers: HandlerMap = {
       serverPlayer.position.x,
       serverPlayer.position.z
     )
+    // A spectator has no movement FSM of its own: the agent's walk arrives
+    // as PlayerMoved, so it is interpolated like a remote player.
+    if (isObserver) {
+      setObservedPlayerId(serverPlayer.id)
+      remotePlayerManager.initPlayer(
+        serverPlayer.id,
+        {
+          ...serverPlayer.position,
+          y: entityGroundY(
+            remotePlayerManager.heightManager,
+            serverPlayer.floor_level ?? 0,
+            serverPlayer.position.x,
+            serverPlayer.position.z,
+            serverPlayer.position.y
+          ),
+        },
+        serverPlayer.rotation
+      )
+    }
     ctx.events.joinSuccess.emit()
   },
   CharacterCreated(data, ctx) {
@@ -388,6 +423,20 @@ export const sessionWorldHandlers: HandlerMap = {
     gameStore.update((state) => {
       state.otherPlayers.clear()
       resetRemotePlayers()
+      // That reset drops the spectator's own registration (see JoinSuccess),
+      // and the loop below re-registers everyone *except* the local id —
+      // right for a player, who drives their own movement, wrong for a
+      // spectator whose character is the one being interpolated. The server
+      // sends this baseline immediately after JoinSuccess, so without it the
+      // watched agent stands at its join position for the whole session
+      // while its PlayerMoved frames update a target nothing reads.
+      if (isObserver && state.currentPlayer) {
+        remotePlayerManager.initPlayer(
+          state.currentPlayer.id,
+          state.currentPlayer.position,
+          state.currentPlayer.rotation
+        )
+      }
       const serverPlayers = data.players as ServerPlayer[]
       for (const serverPlayer of serverPlayers) {
         if (serverPlayer.id !== state.currentPlayer?.id) {
