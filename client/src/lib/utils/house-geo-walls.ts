@@ -2,7 +2,6 @@
  * house-geo-walls.ts — Wall segment generation with door/window openings.
  */
 import * as THREE from 'three'
-import { facesView } from './house-dimensions'
 import type { RoomData, WallConfig } from '../types/housing'
 import { DECOR_UV, getHousingMaterial } from './housing-textures'
 import {
@@ -453,9 +452,7 @@ export function collectWallSegments(
 ) {
   const dirInfo = WALL_DIR_INFO[dir]
   const { doors } = entries
-  const outerTarget = facesView(dir, entries.quadrant)
-    ? entries.front
-    : entries.back
+  const outerTarget = entries.walls[dir]
   const line = wallLineCoord(room, dir)
   const wh = room.wallHeight
   const yBase = floorYBase(room.floorLevel, wh) + FLOOR_THICKNESS / 2
