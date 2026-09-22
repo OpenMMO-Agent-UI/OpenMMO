@@ -251,6 +251,10 @@ pub(super) fn unreachable_note(monster_id: &str, loss: &LostReason) -> String {
             "[Unreachable] Monster {monster_id} is {d:.0}m away, beyond your chase range. \
              Move closer first, or pick a nearer monster."
         ),
+        LostReason::PreyInReach => format!(
+            "[Interrupted] You stopped short of monster {monster_id} — something worth \
+             fighting is already in reach."
+        ),
         LostReason::Timeout => format!(
             "[Unreachable] The chase for monster {monster_id} ran out of time — the way \
              may be blocked. Move first, or pick a different target."
@@ -262,7 +266,8 @@ pub(super) fn unreachable_note(monster_id: &str, loss: &LostReason) -> String {
         LostReason::LockedDoor
         | LostReason::Attacked
         | LostReason::Aggroed
-        | LostReason::Desynced => format!(
+        | LostReason::Desynced
+        | LostReason::Stalled => format!(
             "[Unreachable] You could not reach monster {monster_id} — {}. Move first, or \
              pick a different target.",
             loss.clause()
