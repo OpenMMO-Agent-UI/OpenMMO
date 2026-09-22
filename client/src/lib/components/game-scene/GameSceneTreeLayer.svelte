@@ -12,8 +12,7 @@
   import { snowyStandardMaterial } from '../../shaders/snow-cover-nodes'
   import { leafSeason } from '../../shaders/foliage-season-nodes'
   import { SvelteMap, SvelteSet } from 'svelte/reactivity'
-  import { viewRayRun } from '../../utils/iso-occlusion'
-  import { viewRay } from '../../utils/camera-view'
+  import { viewRayRun, viewRevision } from '../../utils/view-direction'
 
   interface Props {
     terrainTiles: TerrainTile[]
@@ -170,8 +169,7 @@
   let lastOccPx = NaN
   let lastOccPy = NaN
   let lastOccPz = NaN
-  let lastOccVx = NaN
-  let lastOccVz = NaN
+  let lastOccView = -1
 
   function treeOccludesPlayer(
     tx: number,
@@ -186,7 +184,7 @@
     const h = TREE_OCCLUDE_HEIGHT[typeIdx] * scale
     const hw = TREE_OCCLUDE_HALF_W[typeIdx] * scale
     return (
-      viewRayRun(px, py, pz, tx - hw, ty, tz - hw, tx + hw, ty + h, tz + hw) >=
+      viewRayRun(tx - hw, ty, tz - hw, tx + hw, ty + h, tz + hw, px, py, pz) >=
       0
     )
   }
@@ -349,14 +347,12 @@
     const dx = px - lastOccPx
     const dy = py - lastOccPy
     const dz = pz - lastOccPz
-    const turned =
-      Math.abs(viewRay.x - lastOccVx) + Math.abs(viewRay.z - lastOccVz) > 0.01
-    if (dx * dx + dy * dy + dz * dz < 0.01 && !turned) return
+    if (dx * dx + dy * dy + dz * dz < 0.01 && lastOccView === viewRevision)
+      return
+    lastOccView = viewRevision
     lastOccPx = px
     lastOccPy = py
     lastOccPz = pz
-    lastOccVx = viewRay.x
-    lastOccVz = viewRay.z
 
     // Check if any tree's occlusion state changed
     let total = 0
