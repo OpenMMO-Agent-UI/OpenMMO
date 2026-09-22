@@ -117,6 +117,10 @@
   import ObjectOverlay from './map-editor/ObjectOverlay.svelte'
   import MirrorReflections from './game-scene/MirrorReflections.svelte'
   import { type PlayerState } from '../utils/movementUtils'
+  import { isObserver } from '../stores/observerStore'
+  import { attachCameraYawInput, rotateOffset } from '../utils/camera-yaw-input'
+  import { setViewYaw } from '../utils/view-direction'
+  import { nextLeg } from '../managers/observedPath'
   import {
     SUN_MAX_INTENSITY,
     SUN_DAY_DURATION_SECONDS,
@@ -181,7 +185,6 @@
   import {
     DEFAULT_CAMERA_OFFSET,
     INITIAL_DISTANCE,
-    ISO_POLAR_ANGLE,
     cameraOffsetAtYaw,
     ORTHOGRAPHIC_DEFAULT_ZOOM,
     ORTHOGRAPHIC_FRUSTUM_HEIGHT,
@@ -415,8 +418,8 @@
   let cameraTarget = $state<[number, number, number]>([0, 0, 0])
 
   const {
-    size,
     dom,
+    size,
     renderer: _renderer,
     scene,
     invalidate,
@@ -497,6 +500,21 @@
       keepYaw ? get(cameraYaw) : undefined
     )
   }
+
+  /** Turn the camera about the player, keeping its distance and pitch. */
+  function turnCamera(yaw: number) {
+    if (!currentPlayer || !camera) return
+    const p = currentPlayer.position
+    const turned = rotateOffset(
+      { x: camera.position.x - p.x, z: camera.position.z - p.z },
+      yaw
+    )
+    camera.position.x = p.x + turned.x
+    camera.position.z = p.z + turned.z
+    camera.lookAt(p.x, p.y, p.z)
+  }
+
+  let cameraYawInput: ReturnType<typeof attachCameraYawInput> | null = null
 
   let prevInstrumentVisible = $state(false)
   $effect(() => {
@@ -743,6 +761,30 @@
   const vegetationView = new THREE.Frustum()
   const viewProjection = new THREE.Matrix4()
 
+  const POSE_PUBLISH_M = 1
+  const POSE_PUBLISH_RAD = Math.PI / 36
+  let publishedPose: { x: number; z: number; rotation: number } | null = null
+
+  function publishObservedPose(observed: PlayerState): void {
+    const moved =
+      !publishedPose ||
+      Math.hypot(
+        observed.position.x - publishedPose.x,
+        observed.position.z - publishedPose.z
+      ) >= POSE_PUBLISH_M ||
+      Math.abs(observed.rotation - publishedPose.rotation) >= POSE_PUBLISH_RAD
+    if (!moved) return
+    publishedPose = {
+      x: observed.position.x,
+      z: observed.position.z,
+      rotation: observed.rotation,
+    }
+    gameStore.update((state) => {
+      if (state.currentPlayer) state.currentPlayer.rotation = observed.rotation
+      return state
+    })
+  }
+
   let monsterModels = $state<(Monster | undefined)[]>([])
 
   // Main game loop with 60fps throttling
@@ -825,6 +867,35 @@
         'playerControl',
         performance.now() - playerControlStart
       )
+
+      // Spectator: the watched agent is interpolated as a remote player, but
+      // the camera, terrain streaming and HUD all read currentPlayer, so its
+      // position and animation state are copied across each frame.
+      if (isObserver && currentPlayer) {
+        const observed = remotePlayerManager.players.get(currentPlayer.id)
+        if (observed) {
+          // A leg of a route around an obstacle (observedPath) ends like any
+          // other arrival, so hand over the next one here — the same job
+          // PlayerControl's movement substrate does for the local player.
+          if (observed.state === 'idle') {
+            const leg = nextLeg(currentPlayer.id)
+            if (leg) {
+              remotePlayerManager.setTargetPosition(
+                currentPlayer.id,
+                leg,
+                observed.rotation
+              )
+            }
+          }
+          currentPlayer.position.set(
+            observed.position.x,
+            observed.position.y,
+            observed.position.z
+          )
+          currentPlayerState = observed
+          publishObservedPose(observed)
+        }
+      }
 
       // One wind reading per frame, shared by the cape, wind particles and rain.
       const windState = grassLayerRef?.getWindState() ?? null
@@ -1044,6 +1115,14 @@
           currentPlayer.position,
           viewportSize.width,
           viewportSize.height
+        )
+      cameraYawInput?.tick(deltaTime)
+      if (camera && currentPlayer)
+        setViewYaw(
+          Math.atan2(
+            camera.position.x - currentPlayer.position.x,
+            camera.position.z - currentPlayer.position.z
+          )
         )
       loopProfiler.record('cameraUpdate', performance.now() - cameraUpdateStart)
 
@@ -1311,6 +1390,12 @@
   }
 
   onMount(() => {
+    cameraYawInput = attachCameraYawInput(dom, {
+      rotate: turnCamera,
+      reset: resetCameraRotation,
+      enabled: () =>
+        !$mapEditorMode && !$housingEditorMode && !$instrumentPanelVisible,
+    })
     loopProfileEnabled = false
     loopProfiler.resetWindow(performance.now())
     const restoreSceneMatrices = installSceneMatrixReuse(renderer, scene)
@@ -1488,6 +1573,8 @@
     return () => {
       sceneMounted = false
       visibilitySuspend.dispose()
+      cameraYawInput?.detach()
+      cameraYawInput = null
       cleanupDebugConsole()
       monsterManager.onKillPhase = undefined
       restoreSceneMatrices()
@@ -1540,15 +1627,13 @@
   zoom={ORTHOGRAPHIC_DEFAULT_ZOOM}
 >
   <OrbitControls
-    enableRotate={!$instrumentPanelVisible}
     mouseButtons={{
-      LEFT: $cameraRotationEnabled ? THREE.MOUSE.ROTATE : null,
-      MIDDLE: THREE.MOUSE.ROTATE,
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: null,
       RIGHT: THREE.MOUSE.PAN,
     }}
     touches={{ ONE: null, TWO: THREE.TOUCH.DOLLY_PAN }}
-    minPolarAngle={$cameraRotationEnabled ? 0 : ISO_POLAR_ANGLE}
-    maxPolarAngle={$cameraRotationEnabled ? Math.PI : ISO_POLAR_ANGLE}
+    enableRotate={!$instrumentPanelVisible && $cameraRotationEnabled}
     enablePan={false}
     enableZoom={!$mapEditorMode &&
       !$housingEditorMode &&
