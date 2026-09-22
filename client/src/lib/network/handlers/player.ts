@@ -29,7 +29,10 @@ import {
   playPlayerDeathSound,
 } from '../../managers/sfxManager'
 import { monsterManager } from '../../managers/monsterManager'
-import { bridgeManager } from '../../managers/bridgeManager'
+import { entityGroundY } from '../../managers/entity-ground'
+import { dungeonManager } from '../../managers/dungeonManager'
+import { isObserver, farEnoughToSnap } from '../../stores/observerStore'
+import { clearRoute, routeObserved } from '../../managers/observedPath'
 import { queueXpArrival, releaseXpArrival } from '../../managers/xpArrival'
 import { playerEffectiveStats } from '../../stores/inventoryStore'
 import { queueLevelUp } from '../../stores/levelUpEffectStore'
@@ -167,19 +170,67 @@ export const playerHandlers: HandlerMap = {
   },
   PlayerMoved(data) {
     const state = getGameState()
-    if (state.currentPlayer?.id === data.player_id) {
+    if (!isObserver && state.currentPlayer?.id === data.player_id) {
       return
     }
-    const deckY = bridgeManager.findDeckYAt(
-      data.position.x,
-      data.position.z,
-      null
-    )
+    const floorLevel = data.floor_level ?? 0
+    // A gap the walk cannot close is a desync, not a step — see
+    // farEnoughToSnap. Only for the watched character, whose positions are
+    // synthesized from its own outbound moves; everyone else here arrives
+    // exactly as they do in normal play.
+    const isWatchedSelf =
+      isObserver && state.currentPlayer?.id === data.player_id
+    // Walking into a dungeon arrives here as ordinary PlayerMoved frames,
+    // never PlayerTeleported — dungeonManager has to be told the same way
+    // JoinSuccess/PlayerTeleported already do, or floorHeightAt below stays
+    // inactive and silently falls back to the raw, uncorrected server Y.
+    // Only the watched character's own moves should touch this — it's a
+    // singleton, and every other entity's move here belongs to someone else.
+    if (isWatchedSelf) {
+      dungeonManager.syncFromFloorLevel(
+        floorLevel,
+        data.position.x,
+        data.position.z
+      )
+    }
+    // entityGroundY resolves dungeon/housing/bridge/terrain by floor level
+    // itself — a bare bridgeManager lookup here would have no floor concept
+    // and could pick up a surface bridge's height for a position that's
+    // actually underground, since dungeon interiors reuse the same XZ range
+    // as the surface near their entrance.
+    const moveTo = {
+      x: data.position.x,
+      y: entityGroundY(
+        remotePlayerManager.heightManager,
+        floorLevel,
+        data.position.x,
+        data.position.z,
+        data.position.y
+      ),
+      z: data.position.z,
+    }
+    const drawnAt = isWatchedSelf
+      ? remotePlayerManager.players.get(data.player_id)?.position
+      : undefined
+    if (drawnAt && farEnoughToSnap(drawnAt, moveTo)) {
+      clearRoute(data.player_id)
+      remotePlayerManager.catchUpPlayer(
+        data.player_id,
+        moveTo,
+        data.rotation,
+        data.sprinting === true
+      )
+      return
+    }
+    // A straight line to the next position is only right when nothing stands
+    // in it — see observedPath, which routes around what does and leaves a
+    // clear line alone.
+    const leg = drawnAt
+      ? routeObserved(data.player_id, drawnAt, moveTo, floorLevel)
+      : moveTo
     remotePlayerManager.setTargetPosition(
       data.player_id,
-      deckY !== null
-        ? { x: data.position.x, y: deckY, z: data.position.z }
-        : data.position,
+      leg,
       data.rotation,
       data.sprinting === true
     )
@@ -217,15 +268,27 @@ export const playerHandlers: HandlerMap = {
   PlayerTeleported(data, ctx) {
     finishTeleportArrival(data.player_id)
     const state = getGameState()
+    const floorLevel = data.floor_level ?? 0
     if (state.currentPlayer && state.currentPlayer.id === data.player_id) {
+      // Sync before computing Y below, or a teleport straight into a
+      // dungeon reads dungeonManager as still inactive and falls back to
+      // the raw, uncorrected server Y — same trap as PlayerMoved above.
+      dungeonManager.syncFromFloorLevel(
+        floorLevel,
+        data.position.x,
+        data.position.z
+      )
+      const y = entityGroundY(
+        remotePlayerManager.heightManager,
+        floorLevel,
+        data.position.x,
+        data.position.z,
+        data.position.y
+      )
       // Through the store, not a bare mutation: subscribers that live
       // across a teleport (HUD widgets) otherwise keep the old position.
       gameStore.update((s) => {
-        s.currentPlayer?.position.set(
-          data.position.x,
-          data.position.y,
-          data.position.z
-        )
+        s.currentPlayer?.position.set(data.position.x, y, data.position.z)
         return s
       })
       syncOwnFloor(data.floor_level, data.position.x, data.position.z)
@@ -236,15 +299,23 @@ export const playerHandlers: HandlerMap = {
       pendingPartySummons.set([])
       maidRoster.set(null)
       uniformWardrobe.set(null)
+      if (isObserver) {
+        remotePlayerManager.teleportPlayer(
+          data.player_id,
+          { ...data.position, y },
+          data.rotation
+        )
+      }
       return
     }
-    const tpDeckY = bridgeManager.findDeckYAt(
+    const tpY = entityGroundY(
+      remotePlayerManager.heightManager,
+      floorLevel,
       data.position.x,
       data.position.z,
-      null
+      data.position.y
     )
-    const tpPosition =
-      tpDeckY !== null ? { ...data.position, y: tpDeckY } : data.position
+    const tpPosition = { ...data.position, y: tpY }
     remotePlayerManager.teleportPlayer(
       data.player_id,
       tpPosition,

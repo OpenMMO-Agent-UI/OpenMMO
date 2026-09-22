@@ -8,6 +8,7 @@ import {
   reportSkillFailure,
 } from '../../stores/gameStore'
 import { remotePlayerManager } from '../../managers/remotePlayerManager'
+import { isObserver } from '../../stores/observerStore'
 import { FishingAnimationName } from '../../types/animations'
 import {
   cancelPendingFishingSounds,
@@ -148,7 +149,11 @@ export const activitiesHandlers: HandlerMap = {
     if (data.object_type === 'chair' && isFocalPlayer(data.player_id)) {
       openSalonFromChair()
     }
-    if (isSelfPlayer(data.player_id)) {
+    // The local player animates its own interactions through the movement
+    // FSM, so upstream drops the echo — but a spectator has no FSM, and the
+    // watched character's pickup crouch, bench sit and forge swing arrive
+    // here or nowhere.
+    if (!isObserver && isSelfPlayer(data.player_id)) {
       ctx.events.interactionChanged.emit(data)
       if (!data.object_type) emoteStopRequest.set(true)
       // Our own /emote went to the server unresolved; this broadcast is
