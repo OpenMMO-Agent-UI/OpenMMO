@@ -530,6 +530,15 @@ async fn execute_move_and_report(
             warn!("Died on the way to {dest}");
             false
         }
+        MoveResult::Interrupted => {
+            info!("Walk to {arrived_dest} gave way to a fight");
+            let mut s = state.lock().await;
+            s.push_agent_event(format!(
+                "[MoveInterrupted] You stopped short of {dest} — something worth \
+                 fighting is here."
+            ));
+            false
+        }
         MoveResult::Error => {
             error!("Move error to {arrived_dest}");
             let mut s = state.lock().await;
@@ -838,6 +847,7 @@ async fn move_to_dungeon_floor_inner(
                     return (MoveResult::Blocked(reason), dungeon_name);
                 }
                 MoveResult::Died => return (MoveResult::Died, dungeon_name),
+                MoveResult::Interrupted => return (MoveResult::Interrupted, dungeon_name),
                 MoveResult::Arrived | MoveResult::Error => {}
             }
         }
@@ -941,6 +951,19 @@ async fn move_to_dungeon_floor_inner(
             })
         }
         MoveResult::Died => None,
+        MoveResult::Interrupted => {
+            info!(
+                "Descent to {} floor {depth} gave way to a fight",
+                dungeon.name
+            );
+            emit_events.then(|| {
+                format!(
+                    "[MoveInterrupted] You stopped short of floor {depth} of {} — something \
+                     worth fighting is here.",
+                    dungeon.name
+                )
+            })
+        }
         MoveResult::Error => {
             error!("Descent to {} floor {depth} errored", dungeon.name);
             emit_events.then(|| {
