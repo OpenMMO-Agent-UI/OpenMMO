@@ -14,7 +14,7 @@
   import { leafSeason } from '../../shaders/foliage-season-nodes'
   import { SvelteSet } from 'svelte/reactivity'
   import type { Position } from '../../utils/movementUtils'
-  import { viewRayRun } from '../../utils/iso-occlusion'
+  import { viewRayRun, viewRevision } from '../../utils/view-direction'
   import { treeInView } from './tree-visibility'
 
   interface Props {
@@ -169,6 +169,10 @@
   const trees = treeTypes.map(
     () => new Map<string, { raw: Float32Array; states: Uint8Array }>()
   )
+  let lastOccPx = NaN
+  let lastOccPy = NaN
+  let lastOccPz = NaN
+  let lastOccView = -1
   const fetchedTiles = new SvelteSet<string>()
   const pendingTiles = new SvelteSet<string>()
   let tilesChanged = true
@@ -227,15 +231,15 @@
     const h = TREE_OCCLUDE_HEIGHT[type] * scale
     const hw = TREE_OCCLUDE_HALF_W[type] * scale
     const run = viewRayRun(
-      player.x,
-      player.y,
-      player.z,
       x - hw,
       y,
       z - hw,
       x + hw,
       y + h,
-      z + hw
+      z + hw,
+      player.x,
+      player.y,
+      player.z
     )
     return run >= 0 ? GHOST : VISIBLE
   }
@@ -243,6 +247,21 @@
   export function update(view: THREE.Frustum, light?: THREE.DirectionalLight) {
     const player = playerPosition
     if (!player || !modelsReady) return
+
+    const dx = player.x - lastOccPx
+    const dy = player.y - lastOccPy
+    const dz = player.z - lastOccPz
+    if (
+      !tilesChanged &&
+      dx * dx + dy * dy + dz * dz < 0.01 &&
+      lastOccView === viewRevision
+    )
+      return
+    lastOccView = viewRevision
+    lastOccPx = player.x
+    lastOccPy = player.y
+    lastOccPz = player.z
+
     if (treeCastsShadow && light?.castShadow)
       shadow.subVectors(light.target.position, light.position)
     else shadow.set(0, 0, 0)
