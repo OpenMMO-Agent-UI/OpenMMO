@@ -1,5 +1,4 @@
 import * as THREE from 'three'
-import { facesView } from './house-dimensions'
 import type { HouseData, RoomData } from '../types/housing'
 import {
   addMergedMeshes,
@@ -11,12 +10,15 @@ import {
   OFFSCREEN_Y,
   type DoorMeshInfo,
   type FloorEntries,
+  type GeoEntry,
   type HouseGroupResult,
   type InteriorWall,
   type InteriorWallGroup,
   interiorWallOccludes,
   type RoomFootprint,
+  type WallDirection,
 } from './house-geo-utils'
+import { facesCamera } from './view-direction'
 import { ALL_WALL_DIRS, getWallByDir } from '../managers/housing-passability'
 import { setMeshGhost } from './housing-textures'
 import { collectFloorGeometry } from './house-geo-floor'
@@ -52,9 +54,8 @@ export function buildHouseGroup(...args: Parameters<typeof prepareHouseGroup>) {
 export function* prepareHouseGroup(
   house: HouseData,
   roomsHash?: string,
-  opts?: { roofs?: boolean; quadrant?: number }
+  opts?: { roofs?: boolean }
 ): Generator<void, HouseGroupResult> {
-  const quadrant = opts?.quadrant ?? 0
   const houseGroup = new THREE.Group()
   houseGroup.position.set(house.origin.x, house.origin.y, house.origin.z)
   houseGroup.name = `house_${house.id}`
@@ -92,7 +93,7 @@ export function* prepareHouseGroup(
   for (let ri = 0; ri < house.rooms.length; ri++) {
     const room = house.rooms[ri]
     const fl = room.floorLevel
-    const entries = getOrCreateFloorEntries(perFloor, fl, quadrant)
+    const entries = getOrCreateFloorEntries(perFloor, fl)
 
     collectRoomGeometries(
       room,
@@ -113,12 +114,18 @@ export function* prepareHouseGroup(
   const allDoors: DoorMeshInfo[] = []
 
   for (const [fl, entries] of perFloor) {
-    const front = new THREE.Group()
-    front.name = `front_f${fl}`
-    front.userData.housingSurface = 'wall'
-    const back = new THREE.Group()
-    back.name = `back_f${fl}`
-    back.userData.housingSurface = 'wall'
+    const wallGroup = (name: string, parts: GeoEntry[]) => {
+      const group = new THREE.Group()
+      group.name = `${name}_f${fl}`
+      group.userData.housingSurface = 'wall'
+      mergedMeshCount += addMergedMeshes(group, parts)
+      houseGroup.add(group)
+      return group
+    }
+    const walls = {} as Record<WallDirection, THREE.Group>
+    for (const dir of ALL_WALL_DIRS)
+      walls[dir] = wallGroup(`wall_${dir}`, entries.walls[dir])
+    const roof = wallGroup('roof', entries.roof)
     const floor = new THREE.Group()
     floor.name = `floor_f${fl}`
     floor.userData.housingSurface = 'floor'
@@ -127,9 +134,6 @@ export function* prepareHouseGroup(
     stair.name = `stair_f${fl}`
     stair.userData.housingSurface = 'floor'
     stair.userData.housingStairFloor = fl
-    mergedMeshCount += addMergedMeshes(front, entries.front)
-    yield
-    mergedMeshCount += addMergedMeshes(back, entries.back)
     yield
     mergedMeshCount += addMergedMeshes(floor, entries.floor)
     mergedMeshCount += addMergedMeshes(stair, entries.stair)
@@ -149,11 +153,9 @@ export function* prepareHouseGroup(
       allDoors.push(door)
     }
 
-    houseGroup.add(front)
-    houseGroup.add(back)
     houseGroup.add(floor)
     houseGroup.add(stair)
-    floorGroups.set(fl, { front, back, floor, stair, interior })
+    floorGroups.set(fl, { walls, roof, floor, stair, interior })
   }
 
   for (const door of allDoors) {
@@ -180,7 +182,6 @@ export function* prepareHouseGroup(
   const roomAABBs = computeRoomAABBs(house, allSpans)
   return {
     houseGroup,
-    quadrant,
     floorGroups,
     aabb: roomAABBs.reduce((b, r) => b.union(r), new THREE.Box3()),
     roomAABBs,
@@ -210,9 +211,8 @@ function collectRoomGeometries(
     collectRoofGeometry(
       room,
       roofSpan,
-      entries.front,
-      entries.back,
-      entries.quadrant,
+      entries.roof,
+      (end) => entries.walls[end],
       allRooms,
       style
     )
@@ -235,14 +235,17 @@ export function applyDoorGhostMaterials(
   floor: number
 ) {
   for (const door of result.doors) {
-    const isFront = facesView(door.wallDir, result.quadrant)
     if (door.floorLevel > floor) {
       // Hide upper floor doors/windows entirely
       if (door.pivot.userData.originalPosY === undefined) {
         door.pivot.userData.originalPosY = door.pivot.position.y
       }
       door.pivot.position.y = OFFSCREEN_Y
-    } else if (door.floorLevel === floor && isFront && !door.interior) {
+    } else if (
+      door.floorLevel === floor &&
+      facesCamera(door.wallDir) &&
+      !door.interior
+    ) {
       setMeshGhost(door.pivot.children[0] as THREE.Mesh, true)
     }
   }
