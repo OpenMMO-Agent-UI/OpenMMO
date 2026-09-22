@@ -220,9 +220,11 @@ impl Session {
                 }
                 state.drive_player_trade().await;
                 if !state.world_view.synchronized {
-                    let _ = state
-                        .send_background_command(ClientMessage::ResyncWorld)
-                        .await;
+                    if state.take_resync_due() {
+                        let _ = state
+                            .send_background_command(ClientMessage::ResyncWorld)
+                            .await;
+                    }
                     continue;
                 }
                 state.check_music_finished();
