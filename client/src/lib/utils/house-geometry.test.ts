@@ -15,17 +15,16 @@ it('yields between rooms and publishes the complete house with doors and floors'
     origin: { x: 4, y: 1, z: 6 },
     rooms: [room, makeRoom({ floorLevel: 1 })],
   }
-  const build = prepareHouseGroup(house, 'hash', { quadrant: 2 })
+  const build = prepareHouseGroup(house, 'hash')
   for (const _room of house.rooms) expect(build.next().done).toBe(false)
   let step = build.next()
   while (!step.done) step = build.next()
   const result = step.value
-  const sync = buildHouseGroup(house, 'hash', { quadrant: 2 })
+  const sync = buildHouseGroup(house, 'hash')
   expect(result.aabb).toEqual(sync.aabb)
   expect(result.mergedMeshCount).toBe(sync.mergedMeshCount)
   expect(result.floorGroups.size).toBe(2)
   expect(result.roomsHash).toBe('hash')
-  expect(result.quadrant).toBe(2)
   expect(result.doors[0].isOpen).toBe(true)
   disposeHouseGroup(result.houseGroup)
   disposeHouseGroup(sync.houseGroup)
